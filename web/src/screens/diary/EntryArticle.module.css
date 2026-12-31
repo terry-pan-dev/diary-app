@@ -1,0 +1,126 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.article {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* Title, date and chips on one line, wrapping on a narrow screen. */
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-3);
+  color: var(--muted);
+}
+
+.header > :first-child {
+  color: var(--text);
+}
+
+.date {
+  white-space: nowrap;
+}
+
+/* In an entry's header the date sits at the right, wherever the line wraps. */
+.dateEnd {
+  margin-inline-start: auto;
+}
+
+.title {
+  font-family: var(--font-serif);
+  font-size: var(--text-display);
+}
+
+.titleSmall {
+  font-family: var(--font-serif);
+  font-size: var(--text-title);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  color: var(--muted);
+}
+
+.body {
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.note {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* A leader's entry (D36): their colour, set as --who on the article, on the name and the body's edge. */
+.leaderName {
+  color: var(--who);
+  font-weight: 700;
+}
+
+.leaderName::before {
+  content: '';
+  display: inline-block;
+  width: 0.6em;
+  height: 0.6em;
+  margin-inline-end: 0.35em;
+  border-radius: 50%;
+  background: var(--who);
+}
+
+/* The whole entry, comments included, framed in the author's colour; the writing stays on plain paper inside. */
+.leaderEntry,
+.ownEntry {
+  padding: var(--space-4);
+  border: 2px solid var(--who);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--who) 8%, var(--surface));
+}
+
+/* The reader's own entry among others' (besides the 我的 chip); a leader's keeps their own colour. */
+.ownEntry {
+  --who: var(--primary);
+}
+
+.ownEntry:not(.leaderEntry) {
+  background: var(--primary-soft);
+}
+
+/* The homework prompt a response answers (D41): a link that wraps, since prompt titles can be long. */
+.homework {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+/* A response on its homework's page (underPrompt): tight, with the writing straight on the card. */
+.compact {
+  gap: var(--space-2);
+}
+
+.authorHeading {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.bodyPlain {
+  overflow-wrap: anywhere;
+}
+
+/* The author line above an entry: avatar and name, centred on each other. */
+.byline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

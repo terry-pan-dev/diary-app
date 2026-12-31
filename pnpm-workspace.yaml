@@ -1,0 +1,12 @@
+packages:
+  - shared
+  - server
+  - web
+
+# Dependencies allowed to run install scripts (pnpm blocks them otherwise).
+allowBuilds:
+  esbuild: true
+  lefthook: true
+
+overrides:
+  '@fastify/static>glob': ^15.0.4

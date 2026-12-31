@@ -1,0 +1,199 @@
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  padding-top: max(var(--space-2), env(safe-area-inset-top));
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  /* A long name takes two lines on a narrow phone; close together, they fit the bar. */
+  line-height: 1.15;
+  font-weight: 700;
+  font-size: var(--text-lg);
+  margin-right: auto;
+}
+
+/* Narrow phones at a large text size: the language switch takes its own line rather than break the name mid-word. */
+@media (max-width: 400px) {
+  .header {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .brand {
+    flex: 1 1 auto;
+    /* The width of its longest word decides whether both fit; it then grows into the room there is. */
+    width: min-content;
+    overflow-wrap: break-word;
+    text-wrap: balance;
+  }
+}
+
+.main {
+  width: 100%;
+  max-width: var(--content-width);
+  margin: 0 auto;
+  padding: var(--space-4) var(--space-4) calc(6rem + env(safe-area-inset-bottom));
+}
+
+.wide {
+  max-width: 80rem;
+}
+
+/* Phones and tablets: the tab bar sits at the bottom (FRONTEND.md §3). */
+.nav {
+  position: fixed;
+  z-index: 10;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.tabs {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* As wide as each label needs, so a long one (Community) isn't broken mid-word on a phone. */
+.tabs li {
+  flex: 1 1 auto;
+}
+
+.tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  min-height: 3.5rem;
+  padding: var(--space-1) var(--space-1);
+  color: var(--muted);
+  text-decoration: none;
+  /* The largest text size would break a SYS_ADMIN's five labels mid-word on a phone: stop where they still fit. */
+  font-size: min(var(--text-sm), 4.4vw);
+  text-align: center;
+  line-height: 1.2;
+}
+
+.tab[aria-current='page'] {
+  color: var(--primary);
+  font-weight: 700;
+  background: var(--primary-soft);
+  box-shadow: inset 0 3px 0 var(--primary);
+}
+
+.icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+/* The global `svg { max-width: 100% }` would shrink the icon to its wrapper's (unknown) width. */
+.icon > svg {
+  max-width: none;
+}
+
+/* The open-requests count: number and colour, plus hidden words for screen readers. */
+.badge {
+  position: absolute;
+  top: -0.4rem;
+  right: -0.8rem;
+  min-width: 1.3rem;
+  height: 1.3rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--danger);
+  color: var(--surface);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.3rem;
+  text-align: center;
+  /* Three digits stay on one line. */
+  white-space: nowrap;
+}
+
+.wideLabel,
+.desktopOnly {
+  display: none;
+}
+
+/* Detail screens (editor, entry) replace the phone tab bar with their back button. */
+.navDetail {
+  display: none;
+}
+
+.mainDetail {
+  padding-bottom: var(--space-4);
+}
+
+/* Desktop: the same links move into the top bar. */
+@media (min-width: 1024px) {
+  .header {
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+  }
+
+  .brand {
+    margin-right: var(--space-5);
+  }
+
+  .nav,
+  .navDetail {
+    display: block;
+    position: static;
+    margin-right: auto;
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+
+  .tabs {
+    gap: var(--space-1);
+  }
+
+  .tab {
+    flex-direction: row;
+    gap: var(--space-2);
+    white-space: nowrap;
+    min-height: var(--touch);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-input);
+    font-size: 1rem;
+  }
+
+  .tab[aria-current='page'] {
+    box-shadow: inset 0 -3px 0 var(--primary);
+  }
+
+  .phoneLabel {
+    display: none;
+  }
+
+  .wideLabel {
+    display: inline;
+  }
+
+  .desktopOnly {
+    display: list-item;
+  }
+
+  /* Room for the badge beside the icon, clear of the label. */
+  .icon:has(.badge) {
+    margin-right: 0.6rem;
+  }
+
+  .main {
+    padding-bottom: var(--space-6);
+  }
+}

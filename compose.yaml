@@ -1,0 +1,63 @@
+# Local development stack. `pnpm dev:setup` writes .env with throwaway keys first.
+#   docker compose up -d --wait        whole stack (diary on http://localhost:8080, API on http://localhost:3000)
+#   docker compose up -d --wait db     database only (for `pnpm dev` and the integration tests)
+name: cultivation-diary
+
+services:
+  db:
+    image: postgres:16.14-alpine
+    environment:
+      POSTGRES_USER: diary
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run pnpm dev:setup to create .env}
+      POSTGRES_DB: diary
+    ports:
+      - '127.0.0.1:${DB_PORT:-55432}:5432'
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U diary -d diary']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://diary:${POSTGRES_PASSWORD}@db:5432/diary
+      # From .env, but overridable per project: the e2e stack forces it off (web/e2e/stack.env).
+      SKIP_TOTP: ${SKIP_TOTP:-false}
+      EMAIL_CODE_FIXED: ${EMAIL_CODE_FIXED:-false}
+      RECITATION_ENABLED: ${RECITATION_ENABLED:-false}
+      HOST: 0.0.0.0
+      PORT: '3000'
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3000/readyz >/dev/null || exit 1']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${WEB_PORT:-8080}:8080'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/ >/dev/null || exit 1']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  db-data:

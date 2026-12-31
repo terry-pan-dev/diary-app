@@ -1,0 +1,523 @@
+/**
+ * The leader's side of the diary (spec §5.3, §5.4, §6.3; docs/ARCHITECTURE.md §7): reading submitted entries,
+ * comments, review lists and unsharing, against a real database.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+import {
+  DAILY_WARNINGS,
+  ENTRY_LIMITS,
+  ErrorBody,
+  EntryView,
+  LeaderEntryView,
+  LeaderDocumentList,
+  MyDocumentList,
+  OwnerEntryView,
+  type Profile,
+} from '@diary/shared';
+import { activityEvents, alerts, comments, readAudit } from '../../src/db/schema.js';
+import { purgeExpired } from '../../src/jobs.js';
+import { saveMyComment } from '../../src/services/diary/comments.js';
+import { changeAccess } from '../../src/services/sharing.js';
+import { EMPTY_PROFILE } from '../../src/services/profiles.js';
+import { createUser } from '../../src/services/users.js';
+import {
+  as,
+  createTestApp,
+  DAY,
+  login,
+  signedInAdmin,
+  TEST_PASSWORD,
+  type Signin,
+  type TestApp,
+  shiftEntriesBack,
+  actorOf,
+} from '../helpers/app.js';
+
+let t: TestApp;
+beforeAll(async () => {
+  t = await createTestApp();
+});
+afterAll(async () => {
+  await t?.close();
+});
+
+type Role = 'NORMAL_USER' | 'COURSE_LEADER';
+let n = 0;
+async function person(role: Role = 'NORMAL_USER', profile: Profile = EMPTY_PROFILE) {
+  const username = `p${++n}x${Date.now() % 10000}`;
+  const user = await createUser(t.ctx, { username, password: TEST_PASSWORD, role, profile });
+  const signin = await login(t.app, username, TEST_PASSWORD, { remember: true });
+  return { ...signin, id: user.id, role, username };
+}
+type Who = Pick<Signin, 'cookie' | 'csrf'>;
+
+const call = (who: Who | null, method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) =>
+  t.app.inject({ method, url, headers: who ? as(who) : {}, ...(payload ? { payload } : {}) });
+const code = (res: { json: () => unknown }) => ErrorBody.parse(res.json()).code;
+const view = async (who: Who, id: string) =>
+  EntryView.parse((await call(who, 'GET', `/api/documents/${id}`)).json());
+const ownerView = async (who: Who, id: string) => OwnerEntryView.parse(await view(who, id));
+const leaderView = async (who: Who, id: string) => LeaderEntryView.parse(await view(who, id));
+const comment = (who: Who, id: string, body: string, state: 'draft' | 'submitted') =>
+  call(who, 'PUT', `/api/documents/${id}/comments/mine`, { body, state });
+const access = (who: Who, id: string, body: object) =>
+  call(who, 'POST', `/api/documents/${id}/access`, body);
+const SHARE = { action: 'share', scope: 'course' };
+const UNSHARE = { action: 'unshare' };
+
+/** An entry by `owner`, submitted with `body` unless `submitted` is false. */
+async function entry(
+  owner: Who & { id: string },
+  title: string,
+  body: string,
+  submitted = true,
+): Promise<string> {
+  // One entry a day (D43): earlier ones move to earlier days, keeping today for this one.
+  await shiftEntriesBack(t, owner.id);
+  const { id } = (await call(owner, 'POST', '/api/documents', { title, body })).json();
+  if (submitted) await call(owner, 'POST', `/api/documents/${id}/submit`, { title, body });
+  return id;
+}
+
+describe('reading as a leader (spec §5.1, docs/ARCHITECTURE.md §7.1)', () => {
+  it('sees the last submitted version only, never the owner’s draft or a never-submitted entry', async () => {
+    const owner = await person('NORMAL_USER', {
+      ...EMPTY_PROFILE,
+      name: '陳明德',
+    });
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, '晨起', '<p>submitted text</p>');
+    await call(owner, 'PUT', `/api/documents/${id}/draft`, {
+      title: 'renamed',
+      body: '<p>DRAFT-ONLY</p>',
+    });
+    const seen = await view(leader, id);
+    expect(seen).toMatchObject({
+      view: 'leader',
+      title: '晨起',
+      body: '<p>submitted text</p>',
+      author: { id: owner.id, name: '陳明德' },
+      myComment: null,
+    });
+    expect(JSON.stringify(seen)).not.toContain('DRAFT-ONLY');
+
+    const never = await entry(owner, 'unsent', '<p>x</p>', false);
+    expect((await call(leader, 'GET', `/api/documents/${never}`)).statusCode).toBe(404);
+    expect(code(await comment(leader, never, '<p>hi</p>', 'draft'))).toBe('not_found');
+  });
+
+  it('can read history versions; every leader read is audited, and owners never see it', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'v', '<p>one</p>');
+    await call(owner, 'POST', `/api/documents/${id}/submit`, { title: 'v', body: '<p>two</p>' });
+    await view(leader, id);
+    const versions = await call(leader, 'GET', `/api/documents/${id}/versions`);
+    expect(versions.json().versions.map((v: { body: string }) => v.body)).toEqual(['<p>one</p>']);
+    // The owner's own reads aren't audited.
+    await view(owner, id);
+    const reads = await t.ctx.db.select().from(readAudit).where(eq(readAudit.documentId, id));
+    expect(reads.map((r) => r.leaderId)).toEqual([leader.id, leader.id]);
+    expect(JSON.stringify(await view(owner, id))).not.toContain(leader.username);
+  });
+
+  it('a leader’s own entry: owner view, and they comment on it as its author and share it like any other', async () => {
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(leader, 'mine', '<p>x</p>');
+    // As its author (D44): their own comments, not the one a reader writes.
+    expect((await comment(leader, id, '<p>x</p>', 'submitted')).statusCode).toBe(403);
+    expect(
+      (
+        await call(leader, 'POST', `/api/documents/${id}/comments`, {
+          body: '<p>note to self</p>',
+          state: 'submitted',
+        })
+      ).statusCode,
+    ).toBe(201);
+    // Their own comments come as `ownComments` (not among `comments`) and are never "new" to them.
+    const own = await ownerView(leader, id);
+    expect(own).toMatchObject({ comments: [], ownComments: [{ body: '<p>note to self</p>' }] });
+    const list = MyDocumentList.parse(
+      (await call(leader, 'GET', '/api/documents/mine?month=2026-10')).json(),
+    );
+    expect(list.documents.find((d) => d.id === id)).toMatchObject({
+      commentCount: 1,
+      hasUnseenComment: false,
+    });
+    expect((await access(leader, id, SHARE)).json()).toEqual({ access: 'course' });
+    // Another leader reads it as a leader, comment included, marked as the author's.
+    expect((await leaderView(await person('COURSE_LEADER'), id)).comments).toMatchObject([
+      { body: '<p>note to self</p>', byOwner: true },
+    ]);
+  });
+});
+
+describe('comments (spec §5.4)', () => {
+  it('a draft is seen by its leader only; once submitted, by the owner (as new) and other leaders', async () => {
+    const owner = await person();
+    const [l1, l2] = [
+      await person('COURSE_LEADER', { ...EMPTY_PROFILE, name: '林慧君' }),
+      await person('COURSE_LEADER'),
+    ];
+    const id = await entry(owner, 'c', '<p>x</p>');
+
+    const drafted = await comment(l1, id, '<p>draft words</p>', 'draft');
+    expect(drafted.json()).toMatchObject({ state: 'draft', submittedAt: null });
+    expect((await ownerView(owner, id)).comments).toEqual([]);
+    expect((await leaderView(l2, id)).comments).toEqual([]);
+    expect((await leaderView(l1, id)).myComment?.body).toBe('<p>draft words</p>');
+
+    await comment(l1, id, '<p onclick="x()">well done</p>', 'submitted');
+    const first = await ownerView(owner, id);
+    expect(first.comments).toMatchObject([
+      { authorName: '林慧君', body: '<p>well done</p>', isNew: true },
+    ]);
+    // Opening the entry marked it seen.
+    expect((await ownerView(owner, id)).comments[0]).toMatchObject({ isNew: false });
+    const l2view = await leaderView(l2, id);
+    expect(l2view.comments).toMatchObject([{ authorName: '林慧君' }]);
+    expect(l2view.myComment).toBeNull();
+    // A leader's own submitted comment is `myComment`, not repeated in `comments`.
+    const l1view = await leaderView(l1, id);
+    expect(l1view.comments).toEqual([]);
+  });
+
+  it('a changed resubmission is new again; resubmitting the same text is not', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'r', '<p>x</p>');
+    await comment(leader, id, '<p>a</p>', 'submitted');
+    await ownerView(owner, id);
+    await comment(leader, id, '<p>a</p>', 'submitted');
+    expect((await ownerView(owner, id)).comments[0]?.isNew).toBe(false);
+    await comment(leader, id, '<p>b</p>', 'submitted');
+    const list = MyDocumentList.parse(
+      (await call(owner, 'GET', '/api/documents/mine?month=2026-10')).json(),
+    );
+    expect(list.documents.find((d) => d.id === id)?.hasUnseenComment).toBe(true);
+    expect((await ownerView(owner, id)).comments[0]).toMatchObject({
+      body: '<p>b</p>',
+      isNew: true,
+    });
+  });
+
+  it('saving a submitted comment as a draft takes it out of the owner’s view', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'd', '<p>x</p>');
+    await comment(leader, id, '<p>shown</p>', 'submitted');
+    await comment(leader, id, '<p>being edited</p>', 'draft');
+    expect((await view(owner, id)).comments).toEqual([]);
+  });
+
+  it('refuses an empty submitted comment, and is stored encrypted', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'e', '<p>x</p>');
+    expect(code(await comment(leader, id, '<p> </p>', 'submitted'))).toBe('validation_failed');
+    await comment(leader, id, '<p>COMMENT-SECRET-5</p>', 'submitted');
+    const { rows } = await t.testDb.database.pool.query(
+      "SELECT string_agg(row_to_json(c)::text, '') AS text FROM comments c",
+    );
+    expect(rows[0].text).not.toContain('COMMENT-SECRET-5');
+  });
+
+  it('has the entry limits: characters on submit (the draft still saves), photos always', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'limits', '<p>x</p>');
+    const tooLong = `<p>${'念'.repeat(ENTRY_LIMITS.chars + 1)}</p>`;
+    expect((await comment(leader, id, tooLong, 'draft')).statusCode).toBe(200);
+    const refused = await comment(leader, id, tooLong, 'submitted');
+    expect(refused.statusCode).toBe(409);
+    expect(ErrorBody.parse(refused.json()).details).toMatchObject({ limit: 'chars' });
+    expect((await leaderView(leader, id)).myComment?.state).toBe('draft');
+    const photo = `<img src="data:image/png;base64,${Buffer.alloc(10, 1).toString('base64')}">`;
+    const tooMany = await comment(leader, id, photo.repeat(ENTRY_LIMITS.images + 1), 'draft');
+    expect(ErrorBody.parse(tooMany.json()).details).toMatchObject({ limit: 'images' });
+    // Honest writers meet these limits: refused kindly, logged, but not flagged.
+    const flagged = await t.ctx.db.select().from(alerts).where(eq(alerts.userId, leader.id));
+    expect(flagged).toEqual([]);
+  });
+
+  it(`flags a leader once on reaching ${DAILY_WARNINGS.comment} submitted comments a day; drafts don't count`, async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'busy', '<p>x</p>');
+    const flags = () => t.ctx.db.select().from(alerts).where(eq(alerts.userId, leader.id));
+    for (let i = 1; i < DAILY_WARNINGS.comment; i++) {
+      await comment(leader, id, `<p>draft ${i}</p>`, 'draft');
+      await comment(leader, id, `<p>v${i}</p>`, 'submitted');
+    }
+    expect(await flags()).toEqual([]);
+    await comment(leader, id, '<p>one more</p>', 'submitted');
+    await comment(leader, id, '<p>and another</p>', 'submitted');
+    expect((await flags()).map((f) => f.rule)).toEqual(['elevated_activity']);
+    const events = await t.ctx.db
+      .select()
+      .from(activityEvents)
+      .where(
+        and(eq(activityEvents.userId, leader.id), eq(activityEvents.kind, 'elevated_activity')),
+      );
+    expect(events.map((e) => e.detail)).toEqual([
+      { usage: 'comment', count: DAILY_WARNINGS.comment },
+    ]);
+  });
+
+  it('a deleted leader’s submitted comment stays under their name, marked Former and uncoloured (D47)', async () => {
+    const owner = await person();
+    const [gone, stays] = [await person('COURSE_LEADER'), await person('COURSE_LEADER')];
+    const id = await entry(owner, 'f', '<p>x</p>');
+    await comment(gone, id, '<p>parting words</p>', 'submitted');
+    const admin = await signedInAdmin(t);
+    expect((await call(admin, 'GET', `/api/admin/users/${gone.id}`)).statusCode).toBe(200);
+    await t.app.inject({
+      method: 'DELETE',
+      url: `/api/admin/users/${gone.id}`,
+      headers: as(admin),
+    });
+    for (const who of [owner, stays]) {
+      expect((await view(who, id)).comments).toMatchObject([
+        { authorFormer: true, authorColour: null, body: '<p>parting words</p>' },
+      ]);
+    }
+  });
+
+  it('one comment per leader, even when the first two saves race', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const actor = await actorOf(t, leader.id);
+    for (let round = 0; round < 10; round++) {
+      const id = await entry(owner, `race${round}`, '<p>x</p>');
+      await Promise.all(
+        ['a', 'b', 'c'].map((s) =>
+          saveMyComment(t.ctx, actor, id, { body: `<p>${s}</p>`, state: 'submitted' }),
+        ),
+      );
+      const rows = await t.ctx.db.select().from(comments).where(eq(comments.documentId, id));
+      expect(rows).toHaveLength(1);
+      // And it decrypts: the stored ciphertext is bound to the row's own ID.
+      expect((await view(owner, id)).comments).toHaveLength(1);
+    }
+  });
+});
+
+describe('To leaders (D42): a month of entries sent to leaders only', () => {
+  it('lists them with my comment state and other class admins’ comments; never shared, unsent or other months', async () => {
+    const [me, other] = [await person('COURSE_LEADER'), await person('COURSE_LEADER')];
+    const u = await person();
+    const mine = await entry(me, 'my own', '<p>x</p>');
+    const unsent = await entry(u, 'unsent', '<p>x</p>', false);
+    const shared = await entry(u, 'shared', '<p>x</p>');
+    await call(u, 'POST', `/api/documents/${shared}/access`, { action: 'share', scope: 'course' });
+    const a = await entry(u, 'a', '<p>x</p>');
+    const b = await entry(u, 'b', '<p>x</p>');
+    const c = await entry(u, 'c', '<p>x</p>');
+    await comment(me, a, '<p>draft</p>', 'draft');
+    await comment(me, b, '<p>sent</p>', 'submitted');
+    await comment(other, b, '<p>sent</p>', 'submitted');
+    await comment(other, c, '<p>only a draft</p>', 'draft');
+
+    const list = async (month: string) =>
+      LeaderDocumentList.parse(
+        (await call(me, 'GET', `/api/leader/documents?month=${month}&audience=leaders`)).json(),
+      ).documents;
+    const all = await list('2026-10');
+    const ids = all.map((d) => d.id);
+    expect(ids).toContain(mine);
+    expect(ids).not.toContain(unsent);
+    expect(ids).not.toContain(shared);
+    const row = (id: string) => all.find((d) => d.id === id);
+    expect([a, b, c].map((id) => [row(id)?.myCommentState, row(id)?.otherLeaderCommented])).toEqual(
+      [
+        ['draft', false],
+        ['submitted', true],
+        ['none', false],
+      ],
+    );
+    expect(await list('2026-09')).toEqual([]);
+  });
+
+  it('needs a month and audience=leaders, or unread=true', async () => {
+    const me = await person('COURSE_LEADER');
+    for (const q of ['', '?month=2026-10', '?audience=leaders']) {
+      expect((await call(me, 'GET', `/api/leader/documents${q}`)).statusCode, q).toBe(400);
+    }
+  });
+
+  it('only class admins can use the lists or comment', async () => {
+    const owner = await person();
+    const id = await entry(owner, 'x', '<p>x</p>');
+    // A classmate can't even see an entry sent to leaders only, so can't comment on it (D44).
+    for (const [who, status, commentStatus] of [
+      [null, 401, 401],
+      [await person(), 403, 404],
+      [await signedInAdmin(t), 403, 404],
+    ] as const) {
+      for (const url of [
+        '/api/leader/documents?month=2026-10&audience=leaders',
+        '/api/leader/documents?unread=true',
+      ]) {
+        expect((await call(who, 'GET', url)).statusCode, url).toBe(status);
+      }
+      expect(
+        (await call(who, 'PUT', `/api/documents/${id}/comments/mine`, { body: '', state: 'draft' }))
+          .statusCode,
+      ).toBe(commentStatus);
+    }
+  });
+});
+
+describe('sharing (spec §5.3, docs/ARCHITECTURE.md §7.2)', () => {
+  it('the author shares at once; a leader’s unshare holds until the author updates the entry', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const reader = await person();
+    const draftOnly = await entry(owner, 'unsent', '<p>x</p>', false);
+    expect(code(await access(owner, draftOnly, SHARE))).toBe('not_submitted');
+
+    const id = await entry(owner, 'shared', '<p>x</p>');
+    expect((await access(owner, id, SHARE)).json()).toEqual({ access: 'course' });
+    expect((await view(reader, id)).view).toBe('reader');
+
+    expect((await access(leader, id, UNSHARE)).json()).toEqual({ access: 'private' });
+    expect((await call(reader, 'GET', `/api/documents/${id}`)).statusCode).toBe(404);
+    expect(await ownerView(owner, id)).toMatchObject({ access: 'private', unsharedByLeader: true });
+    expect(code(await access(owner, id, SHARE))).toBe('unshared_by_leader');
+
+    // Submitting the same text again isn't an edit, so the leader's decision still stands.
+    await call(owner, 'POST', `/api/documents/${id}/submit`, { title: 'shared', body: '<p>x</p>' });
+    expect(code(await access(owner, id, SHARE))).toBe('unshared_by_leader');
+    await call(owner, 'POST', `/api/documents/${id}/submit`, { title: 'shared', body: '<p>y</p>' });
+    expect((await ownerView(owner, id)).unsharedByLeader).toBe(false);
+    expect((await access(owner, id, SHARE)).json()).toEqual({ access: 'course' });
+
+    // The author's own unshare leaves them free to share again.
+    await access(owner, id, UNSHARE);
+    expect((await access(owner, id, SHARE)).json()).toEqual({ access: 'course' });
+  });
+
+  it('only the author shares, only with their class for now; nobody else sees a private entry', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'mine', '<p>x</p>');
+    expect(code(await access(leader, id, SHARE))).toBe('forbidden');
+    expect(code(await access(await person(), id, SHARE))).toBe('not_found');
+    expect(code(await access(owner, id, { action: 'share', scope: 'everyone' }))).toBe(
+      'validation_failed',
+    );
+    expect(code(await access(owner, id, UNSHARE))).toBe('invalid_transition');
+  });
+
+  it('a leader unsharing their own entry acts as its author', async () => {
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(leader, 'mine', '<p>x</p>');
+    await access(leader, id, SHARE);
+    await access(leader, id, UNSHARE);
+    expect((await access(leader, id, SHARE)).json()).toEqual({ access: 'course' });
+  });
+
+  it('two leaders unsharing at once: exactly one wins', async () => {
+    const owner = await person();
+    const [l1, l2] = [
+      await actorOf(t, (await person('COURSE_LEADER')).id),
+      await actorOf(t, (await person('COURSE_LEADER')).id),
+    ];
+    const author = await actorOf(t, owner.id);
+    for (let round = 0; round < 10; round++) {
+      const id = await entry(owner, `unshare${round}`, '<p>x</p>');
+      await changeAccess(t.ctx, author, id, { kind: 'share', scope: 'course' });
+      const results = await Promise.allSettled([
+        changeAccess(t.ctx, l1, id, { kind: 'unshare' }),
+        changeAccess(t.ctx, l2, id, { kind: 'unshare' }),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    }
+  });
+});
+
+describe('read audit retention', () => {
+  it('is purged with activity after 90 days', async () => {
+    const owner = await person();
+    const leader = await person('COURSE_LEADER');
+    const id = await entry(owner, 'old', '<p>x</p>');
+    await view(leader, id);
+    t.clock.advance(91 * DAY);
+    // A leader's remembered device lasts 30 days, so sign in again.
+    await view(await login(t.app, leader.username, TEST_PASSWORD), id);
+    expect((await purgeExpired(t.ctx)).reads).toBeGreaterThanOrEqual(1);
+    const left = await t.ctx.db.select().from(readAudit).where(eq(readAudit.documentId, id));
+    expect(left).toHaveLength(1);
+  });
+});
+
+describe('new for me: entries a leader hasn’t read yet (FRONTEND.md §4.7)', () => {
+  const unread = async (who: Who) =>
+    LeaderDocumentList.parse(
+      (await call(who, 'GET', '/api/leader/documents?unread=true&size=100')).json(),
+    ).documents.map((d) => d.id);
+
+  it('lists what I haven’t opened since it was last submitted, for me alone, and again after an update', async () => {
+    const owner = await person();
+    const [me, other] = [await person('COURSE_LEADER'), await person('COURSE_LEADER')];
+    const older = await entry(owner, 'older', '<p>a</p>');
+    t.clock.advance(60_000);
+    const newer = await entry(owner, 'newer', '<p>b</p>');
+    const draft = await entry(owner, 'draft', '<p>c</p>', false);
+
+    // Newest first; never-submitted entries aren't reviewable at all.
+    const before = await unread(me);
+    expect(before.indexOf(newer)).toBeLessThan(before.indexOf(older));
+    expect(before).not.toContain(draft);
+
+    await leaderView(me, older);
+    expect(await unread(me)).not.toContain(older);
+    expect(await unread(other)).toContain(older);
+
+    t.clock.advance(60_000);
+    await call(owner, 'POST', `/api/documents/${older}/submit`, {
+      title: 'older',
+      body: '<p>a2</p>',
+    });
+    expect(await unread(me)).toContain(older);
+  });
+
+  it('never counts a leader’s own entries, and marks rows in To leaders too', async () => {
+    const [me, owner] = [await person('COURSE_LEADER'), await person()];
+    const mine = await entry(me, 'mine', '<p>m</p>');
+    const theirs = await entry(owner, 'theirs', '<p>t</p>');
+    expect(await unread(me)).not.toContain(mine);
+
+    const month = (await ownerView(owner, theirs)).diaryDate.slice(0, 7);
+    const toLeaders = async () =>
+      LeaderDocumentList.parse(
+        (await call(me, 'GET', `/api/leader/documents?month=${month}&audience=leaders`)).json(),
+      ).documents;
+    const flag = async (id: string) => (await toLeaders()).find((d) => d.id === id)?.unread;
+    expect(await flag(mine)).toBe(false);
+    expect(await flag(theirs)).toBe(true);
+    await leaderView(me, theirs);
+    expect(await flag(theirs)).toBe(false);
+  });
+
+  it('leaves out entries older than the read record, which is kept 90 days', async () => {
+    const owner = await person();
+    const old = await entry(owner, 'old', '<p>o</p>');
+    t.clock.advance(91 * DAY);
+    // Sessions have expired meanwhile; a fresh leader signs in.
+    const me = await person('COURSE_LEADER');
+    expect(await unread(me)).not.toContain(old);
+  });
+
+  it('takes exactly one way of choosing the list', async () => {
+    const me = await person('COURSE_LEADER');
+    const res = await call(
+      me,
+      'GET',
+      '/api/leader/documents?unread=true&month=2026-10&audience=leaders',
+    );
+    expect(res.statusCode).toBe(400);
+    expect(code(res)).toBe('validation_failed');
+  });
+});

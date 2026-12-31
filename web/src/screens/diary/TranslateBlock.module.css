@@ -1,0 +1,33 @@
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Off to the right and low-key: a tool for those who need it, not part of the reading (changed 2026-10-15). */
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+/* The owner's Edit at the start of the row, translate still at the right. */
+.split {
+  justify-content: space-between;
+}
+
+.result {
+  white-space: pre-wrap;
+  padding: var(--space-3) var(--space-4);
+  border-left: 4px solid var(--blue);
+  background: var(--blue-soft);
+  border-radius: var(--radius-input);
+}
+
+.resultLabel {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--muted);
+}

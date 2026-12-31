@@ -1,0 +1,109 @@
+.calendar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+/* May wrap: "November 2026" at 22 px text is wider than a 360 px phone's filter panel. */
+.month {
+  min-width: 0;
+  font-weight: 700;
+  font-size: var(--text-lg);
+  text-align: center;
+}
+
+.grid {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.grid th {
+  font-size: var(--text-sm);
+  color: var(--muted);
+  font-weight: 600;
+  padding-bottom: var(--space-1);
+}
+
+.grid td {
+  padding: 1px;
+  text-align: center;
+}
+
+.day {
+  position: relative;
+  width: 100%;
+  min-height: var(--touch);
+  border: 2px solid transparent;
+  border-radius: var(--radius-input);
+  background: transparent;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.day:hover {
+  background: var(--surface-2);
+}
+
+/* Today is ringed (spec §6.3); the chosen day is filled. */
+.today {
+  border-color: var(--primary);
+}
+
+.selected {
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 700;
+}
+
+.selected:hover {
+  background: var(--primary);
+}
+
+/* One dot per kind, side by side: announcements first, then entries. */
+.dots {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0.2rem;
+  display: flex;
+  justify-content: center;
+  gap: 0.15rem;
+}
+
+.dot {
+  display: inline-block;
+  width: 0.35rem;
+  height: 0.35rem;
+  border-radius: 50%;
+  background: var(--blue);
+}
+
+.announcementDot {
+  background: var(--primary);
+}
+
+.selected .dot {
+  background: var(--on-primary);
+}
+
+/* Screen readers hear each day's counts in its name, so the legend is for the eye only. */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+
+.legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}

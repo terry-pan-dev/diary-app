@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "ci": {
+    "bootstrapping": {
+      "installCommand": "pnpm install --frozen-lockfile",
+      "installEnv": {
+        "LEFTHOOK": {
+          "constant": {
+            "value": "0"
+          }
+        }
+      }
+    }
+  }
+}

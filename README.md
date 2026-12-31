@@ -1,7 +1,7 @@
 # 修行日記 · Cultivation Diary
 
-A cultivation diary and community groups led by teachers and assistants. A diary post can be shared with teachers, who can comment on them. Community groups/classes share announcements, homework and entries. 
-It runs in the browser, installs on phones by adding it to the home screen. 
+A cultivation diary and community groups led by teachers and assistants. A diary post can be shared with teachers, who can comment on them. Community groups/classes share announcements, homework and entries.
+It runs in the browser, installs on phones by adding it to the home screen.
 It is available in English, Vietnamese, simplified Chinese and traditional Chinese.
 
 ## Quick start

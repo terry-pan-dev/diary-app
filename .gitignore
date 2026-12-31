@@ -24,3 +24,6 @@ lefthook-local.yml
 web/test-results/
 web/playwright-report/
 web/e2e/.auth/
+
+# Turborepo task cache and logs
+.turbo/

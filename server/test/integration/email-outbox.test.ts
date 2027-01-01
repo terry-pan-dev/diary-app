@@ -3,9 +3,10 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { alerts, emailOutbox, signInCodes } from '../../src/db/schema.js';
 import { drainEmailOutbox, enqueueEmail, outboxMailer } from '../../src/services/email-outbox.js';
+import { sendPendingAlertEmails } from '../../src/services/alerts.js';
 import { FakeMailer } from '../../src/services/mailer.js';
 import { issue } from '../../src/services/email-codes.js';
-import { createTestApp, MINUTE, type TestApp } from '../helpers/app.js';
+import { createTestApp, MINUTE, signedInAdmin, type TestApp } from '../helpers/app.js';
 
 const key = randomBytes(32);
 const transport = new FakeMailer();
@@ -18,6 +19,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await t.ctx.db.delete(emailOutbox);
+  await t.ctx.db.delete(alerts);
   transport.sent.length = 0;
   transport.failWith = null;
 });
@@ -170,6 +172,37 @@ describe('durable encrypted email outbox', () => {
     await drainEmailOutbox(t.ctx, transport);
     expect((await alert()).emailedAt).not.toBeNull();
     expect((await alert()).lastError).toBeNull();
+  });
+
+  it('does not regroup already queued alerts or bypass hourly batching', async () => {
+    const admin = await signedInAdmin(t, { email: 'dispatcher@example.test' });
+    const id = randomUUID();
+    await t.ctx.db.insert(alerts).values({
+      id,
+      userId: admin.id,
+      username: 'queued-admin',
+      rule: 'login_failures',
+      createdAt: t.clock.now(),
+    });
+    const ctx = { ...t.ctx, mailer: outboxMailer(t.ctx.db, key, t.clock.now) };
+    await sendPendingAlertEmails(ctx);
+    await sendPendingAlertEmails(ctx);
+    expect(await rows()).toHaveLength(1);
+    await t.ctx.db.insert(alerts).values({
+      id: randomUUID(),
+      userId: admin.id,
+      username: 'queued-admin',
+      rule: 'new_devices',
+      createdAt: t.clock.now(),
+    });
+    await sendPendingAlertEmails(ctx);
+    expect(await rows()).toHaveLength(1);
+    await drainEmailOutbox(ctx, transport);
+    await sendPendingAlertEmails(ctx);
+    expect(await rows()).toHaveLength(1);
+    t.clock.advance(61 * MINUTE);
+    await sendPendingAlertEmails(ctx);
+    expect(await rows()).toHaveLength(2);
   });
 
   it('persists acceptance without treating it as successful SMTP delivery', async () => {

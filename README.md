@@ -37,4 +37,5 @@ code. You can try every API endpoint at http://localhost:3000/docs.
 - [docs/DEVELOPING.md](docs/DEVELOPING.md): running, testing and changing the code
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works and why, and what a deployment must provide
 
-This repository has no deployment setup yet: `compose.yaml` is for local development only.
+Vercel deployment configuration and release prerequisites: [docs/DEPLOYING.md](docs/DEPLOYING.md).
+`compose.yaml` remains for local development only.

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "globalDependencies": [".nvmrc"],
+  "tasks": {
+    "//#format:check": {
+      "tags": ["ci"]
+    },
+    "//#lint": {
+      "tags": ["ci"]
+    },
+    "//#typecheck": {
+      "tags": ["ci"],
+      "cache": false
+    },
+    "//#test:unit": {
+      "tags": ["ci"]
+    }
+  }
+}

@@ -85,11 +85,38 @@ Installing the app needs HTTPS or `localhost`.
 - Integration tests each make their own database, and end-to-end tests run their own stack on port 8081. Neither touches your
   data. `pnpm e2e:down` removes that stack.
 - To run one file: `pnpm exec vitest run server/test/integration/account.test.ts`.
-- CI runs formatting, lint, types, unit and integration tests, an image build, a secret scan and a dependency audit.
+- Vercel CI runs formatting, lint, types and unit tests. Integration, image, secret-scan, dependency-audit and browser checks are not yet migrated to Vercel CI.
 - Git hooks check formatting and lint on each commit. A push that changes the app also runs the end-to-end tests, which take
   about 5 minutes; `LEFTHOOK_EXCLUDE=e2e git push` skips them once.
 
 More in [web/e2e/README.md](../web/e2e/README.md) and [server/test/functional/README.md](../server/test/functional/README.md).
+
+## Vercel CI
+
+`turbo.json` registers the existing repository-wide checks as root tasks, tagged `ci`:
+
+```sh
+pnpm exec turbo run format:check lint typecheck test:unit
+```
+
+The original `pnpm` commands still work unchanged. They check `server`, `shared` and `web` together;
+no package-level test subset replaces the root unit suite. Typechecking is not cached because it
+also emits TypeScript build files.
+
+Vercel CI installs with `pnpm install --frozen-lockfile`. Its standard image currently ships Node 24,
+so the `ci-node` development dependency supplies Node 26.13.0 (matching `.nvmrc`) through the normal
+local `node` executable. It is an npm alias of `node`, not a second package manager or application
+runtime change. Its install script is explicitly allowed in `pnpm-workspace.yaml`. Keep this pin
+in sync when changing `.nvmrc`.
+
+This first migration does not need application secrets or a database. The PostgreSQL integration
+suite, Docker smoke checks, browser suite, secret scan and report-only dependency audit must be
+migrated and validated before treating this as equivalent to all checks proposed in the separate
+GitHub Actions setup. Vercel CI can run Docker; those tasks need their own service and cleanup setup.
+
+CI checks do not configure application deployment. The current backend still needs its timer jobs,
+post-response emails and startup migrations adapted before it can safely run on Vercel Functions.
+No production branch, environment variables or production traffic are changed by this CI setup.
 
 ## Rules to keep
 

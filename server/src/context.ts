@@ -6,6 +6,7 @@ import type { Config } from './config.js';
 import type { Db } from './db/client.js';
 import { generateQuestion, type CaptchaQuestion } from './domain/auth/captcha.js';
 import { newEmailCode } from './domain/auth/email-codes.js';
+import { outboxMailer } from './services/email-outbox.js';
 import { createSmtpMailer, type Mailer } from './services/mailer.js';
 import { createOpenAiTranslator, type Translator } from './services/translator.js';
 
@@ -50,7 +51,9 @@ export function createContext(
       overrides.mailer !== undefined
         ? overrides.mailer
         : config.smtp
-          ? createSmtpMailer(config.smtp)
+          ? config.emailOutboxKey
+            ? outboxMailer(db, config.emailOutboxKey, overrides.clock ?? (() => new Date()))
+            : createSmtpMailer(config.smtp)
           : null,
     translator:
       overrides.translator !== undefined

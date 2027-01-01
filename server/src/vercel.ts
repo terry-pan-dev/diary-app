@@ -16,9 +16,17 @@ async function main(): Promise<void> {
   });
   const database = createDatabase(config.databaseUrl, config.databasePoolMax);
   attachDatabasePool(database.pool);
-  const mailer = config.smtp ? invocationMailer(createSmtpMailer(config.smtp), waitUntil) : null;
-  const app = await buildApp({ config, database, overrides: { mailer } });
-  scheduledRoutes(app, createContext(config, database.db, { mailer }), database.pool);
+  // Durable mode is constructed by createContext; only legacy SMTP needs waitUntil.
+  const mailer =
+    config.smtp && !config.emailOutboxKey
+      ? invocationMailer(createSmtpMailer(config.smtp), waitUntil)
+      : undefined;
+  const app = await buildApp({ config, database, overrides: { ...(mailer ? { mailer } : {}) } });
+  scheduledRoutes(
+    app,
+    createContext(config, database.db, { ...(mailer ? { mailer } : {}) }),
+    database.pool,
+  );
   await app.listen({ host: config.host, port: config.port });
 }
 

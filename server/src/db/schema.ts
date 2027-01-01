@@ -843,3 +843,31 @@ export const countRecitations = pgTable(
     check('count_recitations_goal_positive', sql`${t.goal} IS NULL OR ${t.goal} > 0`),
   ],
 );
+
+/** Durable email queue; only the dispatcher decrypts payloads. Completed payloads are erased. */
+export const emailOutbox = pgTable(
+  'email_outbox',
+  {
+    id: uuid('id').primaryKey(),
+    dedupeKey: text('dedupe_key').notNull().unique(),
+    alertIds: jsonb('alert_ids').$type<readonly string[]>().notNull().default([]),
+    payloadCt: bytea('payload_ct'),
+    payloadNonce: bytea('payload_nonce'),
+    state: text('state').notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    token: uuid('token'),
+    availableAt: timestamptz('available_at').notNull(),
+    leaseUntil: timestamptz('lease_until'),
+    expiresAt: timestamptz('expires_at').notNull(),
+    createdAt: timestamptz('created_at').notNull(),
+    sentAt: timestamptz('sent_at'),
+    lastError: text('last_error'),
+  },
+  (table) => [
+    index('email_outbox_pending').on(table.state, table.availableAt),
+    check(
+      'email_outbox_state',
+      sql`${table.state} in ('pending', 'sending', 'sent', 'failed', 'expired')`,
+    ),
+  ],
+);

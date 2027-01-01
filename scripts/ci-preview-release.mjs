@@ -1,4 +1,4 @@
-/** Preview-only release task. Never imported by the application or run during its build. */
+/** Environment-aware release task. Production requires an explicit approved commit. Never imported by the application or run during its build. */
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -23,14 +23,26 @@ function previewConfiguration(env) {
   const keys = ROOT_PACKAGES.filter((key) => Object.hasOwn(targets, key));
   if (keys.length !== 1) throw new ReleaseError('Expected one root-package deployment target.');
   const packageKey = keys[0];
-  if (targets[packageKey] !== 'preview') {
+  const target = targets[packageKey];
+  if (target === 'preview') {
+    if (env.CI_PREVIEW_MIGRATIONS !== 'true') {
+      throw new ReleaseError(
+        'Confirm an isolated Preview database, then set CI_PREVIEW_MIGRATIONS=true.',
+      );
+    }
+  } else if (target === 'production') {
+    if (
+      env.CI_PRODUCTION_MIGRATIONS !== 'true' ||
+      !/^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA ?? '') ||
+      env.CI_PRODUCTION_MIGRATION_SHA !== env.VERCEL_GIT_COMMIT_SHA
+    ) {
+      throw new ReleaseError(
+        'Production migrations require opt-in and approval of this exact commit after backups and promotion gates are verified.',
+      );
+    }
+  } else {
     throw new ReleaseError(
-      'Automatic migrations are restricted to Preview; Production is not enabled.',
-    );
-  }
-  if (env.CI_PREVIEW_MIGRATIONS !== 'true') {
-    throw new ReleaseError(
-      'Confirm an isolated Preview database, then set CI_PREVIEW_MIGRATIONS=true.',
+      'Automatic migrations are restricted to Preview or approved Production.',
     );
   }
   const hostname = deploymentMap(env.VERCEL_DEPLOYMENT_URLS)[packageKey];
@@ -43,7 +55,7 @@ function previewConfiguration(env) {
     if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname) throw new Error();
   } catch {
     throw new ReleaseError(
-      'Set DATABASE_DIRECT_URL or DATABASE_URL_UNPOOLED for this Preview database.',
+      'Set DATABASE_DIRECT_URL or DATABASE_URL_UNPOOLED for this deployment database.',
     );
   }
   return { hostname, directUrl };
@@ -60,7 +72,7 @@ function migrate(directUrl) {
     child.once('error', () => reject(new ReleaseError('Could not start the release migrator.')));
     child.once('exit', (code) => {
       if (code === 0) resolve();
-      else reject(new ReleaseError('Preview migration failed; readiness was not checked.'));
+      else reject(new ReleaseError('Database migration failed; readiness was not checked.'));
     });
   });
 }
@@ -104,13 +116,13 @@ export async function releasePreview(env, dependencies = {}) {
     if (attempt < 4) await wait(2_000);
   }
   throw new ReleaseError(
-    'Preview readiness failed after migration; inspect the deployment runtime logs.',
+    'Deployment readiness failed after migration; inspect the deployment runtime logs.',
   );
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   releasePreview(process.env).then(
-    () => console.log('Preview migrations and deployed readiness passed.'),
+    () => console.log('Database migrations and deployed readiness passed.'),
     (error) => {
       console.error(error instanceof ReleaseError ? error.message : 'Preview release task failed.');
       process.exitCode = 1;

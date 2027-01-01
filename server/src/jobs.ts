@@ -10,6 +10,8 @@ import {
   signInCodes,
   throttleHits,
 } from './db/schema.js';
+import { drainEmailOutbox } from './services/email-outbox.js';
+import { createSmtpMailer } from './services/mailer.js';
 import { sendDailySummary, sendPendingAlertEmails } from './services/alerts.js';
 import { AUTO_SUBMIT_JOB, runAutoSubmit } from './services/count.js';
 import { AUTO_SUBMIT_HOUR_BEIJING } from './domain/count/schedule.js';
@@ -81,6 +83,15 @@ export const COUNT_AUTO_SUBMIT: Job = {
 };
 
 export const JOBS: readonly Job[] = [
+  {
+    name: 'email-outbox',
+    schedule: { everyMs: 60_000 },
+    recordRuns: false,
+    run: async (ctx) =>
+      ctx.config.emailOutboxKey && ctx.config.smtp
+        ? drainEmailOutbox(ctx, createSmtpMailer(ctx.config.smtp))
+        : { sent: 0, failed: 0, expired: 0 },
+  },
   COUNT_AUTO_SUBMIT,
   {
     name: 'alert-emails',

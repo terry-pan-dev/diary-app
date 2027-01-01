@@ -17,10 +17,11 @@ import {
   isNull,
   lt,
   max,
+  or,
   sql,
 } from 'drizzle-orm';
 import type { AppContext } from '../context.js';
-import { alerts, users } from '../db/schema.js';
+import { alerts, emailOutbox, users } from '../db/schema.js';
 import type { AlertRule } from '../domain/limits/attention.js';
 import { EMAIL_LANGUAGES } from '../i18n/index.js';
 
@@ -111,7 +112,19 @@ export async function sendPendingAlertEmails(
   const pending = await ctx.db
     .select()
     .from(alerts)
-    .where(and(isNull(alerts.emailedAt), lt(alerts.emailAttempts, MAX_EMAIL_ATTEMPTS)))
+    .where(
+      and(
+        isNull(alerts.emailedAt),
+        lt(alerts.emailAttempts, MAX_EMAIL_ATTEMPTS),
+        ...(ctx.mailer.durableQueue
+          ? [
+              sql`NOT EXISTS (
+        SELECT 1 FROM ${emailOutbox} WHERE ${emailOutbox.alertIds} ? ${alerts.id}::text
+      )`,
+            ]
+          : []),
+      ),
+    )
     .orderBy(asc(alerts.createdAt));
 
   const byUser = new Map<string, AlertRow[]>();
@@ -130,7 +143,18 @@ export async function sendPendingAlertEmails(
         .where(
           and(
             eq(alerts.userId, first.userId),
-            gte(alerts.emailedAt, new Date(now.getTime() - HOUR)),
+            or(
+              gte(alerts.emailedAt, new Date(now.getTime() - HOUR)),
+              ...(ctx.mailer.durableQueue
+                ? [
+                    sql`EXISTS (
+                SELECT 1 FROM ${emailOutbox}
+                WHERE ${emailOutbox.alertIds} ? ${alerts.id}::text
+                AND ${emailOutbox.state} IN ('pending', 'sending')
+              )`,
+                  ]
+                : []),
+            ),
           ),
         );
       if ((recent?.n ?? 0) > 0) {
@@ -141,7 +165,17 @@ export async function sendPendingAlertEmails(
     const ids = group.map((a) => a.id);
     try {
       const rules = [...new Set(group.map((a) => a.rule))];
-      await ctx.mailer.send({ to: recipients, ...alertEmail(first.username, rules) });
+      await ctx.mailer.send({
+        to: recipients,
+        ...alertEmail(first.username, rules),
+        deliveryKey: `alerts:${[...ids].sort().join(':')}`,
+        alertIds: ids,
+      });
+      // A durable producer resolves at acceptance; only its worker marks actual SMTP success.
+      if (ctx.mailer.durableQueue) {
+        result.waiting += group.length;
+        continue;
+      }
       await ctx.db
         .update(alerts)
         .set({ emailedAt: now, lastError: null, emailAttempts: sql`${alerts.emailAttempts} + 1` })
@@ -184,6 +218,7 @@ export async function sendDailySummary(ctx: AppContext): Promise<{ sent: number 
     [t.summaryOpen(openCount), t.summaryNew(newCount), '', t.alertAction].join('\n');
   await ctx.mailer.send({
     to: recipients,
+    deliveryKey: `summary:${now.toISOString().slice(0, 10)}`,
     subject: `[${zh.appName}] ${zh.summarySubject(openCount)} / ${en.summarySubject(openCount)}`,
     text: `${section(zh)}\n\n————————\n\n${section(en)}\n`,
   });

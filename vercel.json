@@ -129,6 +129,10 @@
     "count-auto-submit": {
       "schedule": "0 18 * * *",
       "path": "/api/cron/count-auto-submit"
+    },
+    "email-outbox": {
+      "path": "/api/cron/email-outbox",
+      "schedule": "* * * * *"
     }
   }
 }

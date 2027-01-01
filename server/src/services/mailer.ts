@@ -9,26 +9,42 @@ export interface MailMessage {
   readonly to: readonly string[];
   readonly subject: string;
   readonly text: string;
+  readonly deliveryKey?: string;
+  readonly expiresAt?: Date;
+  readonly alertIds?: readonly string[];
 }
 
 export interface Mailer {
+  /** send resolves at durable acceptance, not delivery, for an outbox producer. */
+  readonly durableQueue?: boolean;
   /** Sends the message; to nobody, does nothing. */
   send(message: MailMessage): Promise<void>;
 }
 
 export function createSmtpMailer(smtp: { url: string; from: string }): Mailer {
-  const transport = nodemailer.createTransport(smtp.url);
+  const url = new URL(smtp.url);
+  // A failed mailbox must release the row lease before another worker can claim it.
+  url.searchParams.set('connectionTimeout', '10000');
+  url.searchParams.set('greetingTimeout', '10000');
+  url.searchParams.set('socketTimeout', '20000');
+  const transport = nodemailer.createTransport(url.toString());
   return {
     async send(message) {
       const [only, ...others] = message.to;
       if (only === undefined) return;
-      await transport.sendMail({
-        from: smtp.from,
-        // Several go in BCC so admins don't see each other's addresses.
-        ...(others.length === 0 ? { to: only } : { to: smtp.from, bcc: [...message.to] }),
-        subject: message.subject,
-        text: message.text,
-      });
+      const deadline = setTimeout(() => transport.close(), 45_000);
+      try {
+        await transport.sendMail({
+          from: smtp.from,
+          // Several go in BCC so admins don't see each other's addresses.
+          ...(others.length === 0 ? { to: only } : { to: smtp.from, bcc: [...message.to] }),
+          ...(message.deliveryKey ? { messageId: `<${message.deliveryKey}@diary.local>` } : {}),
+          subject: message.subject,
+          text: message.text,
+        });
+      } finally {
+        clearTimeout(deadline);
+      }
     },
   };
 }

@@ -24,7 +24,10 @@
         "VERCEL_DEPLOYMENT_TARGETS",
         "CI_PREVIEW_MIGRATIONS",
         "DATABASE_DIRECT_URL",
-        "DATABASE_URL_UNPOOLED"
+        "DATABASE_URL_UNPOOLED",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_USE_SYSTEM_CA",
+        "SSL_CERT_FILE"
       ]
     },
     "//#deployment": {}

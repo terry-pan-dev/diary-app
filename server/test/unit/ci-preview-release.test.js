@@ -127,6 +127,7 @@ describe('Preview CI release', () => {
       'Preview readiness failed after migration; inspect the deployment runtime logs.',
     );
     expect(deps.request).toHaveBeenCalledTimes(5);
+    expect(JSON.stringify(deps.report.mock.calls)).not.toContain('private transport details');
   });
 
   it('allows a cold start to recover without rerunning migrations', async () => {

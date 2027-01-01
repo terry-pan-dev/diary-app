@@ -59,7 +59,9 @@ Set `CI_PREVIEW_MIGRATIONS=true` only on the intended trusted Preview branch/env
 alongside its direct `DATABASE_DIRECT_URL` or `DATABASE_URL_UNPOOLED`. Do not store these
 as repository-wide CI variables or constants. With `ci:oidc:deployments`, Vercel CI supplies
 the matching deployment project's variables filtered by this task's `passThroughEnv`.
-No application keyrings or session secrets are allowed into this task.
+No application keyrings or session secrets are allowed into this task. The task also
+preserves `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA` and `SSL_CERT_FILE` so Node trusts
+Vercel CI's injected CA when calling the protected deployment. TLS verification stays enabled.
 
 Until that opt-in exists, the task **fails before opening a database connection**. The PR
 intentionally does not enable it or modify any database. Missing/malformed deployment metadata,

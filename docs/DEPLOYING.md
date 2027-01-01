@@ -34,6 +34,61 @@ Set `API_DOCS=false` unless deliberately exposing the API explorer; no public `/
 The Vercel project must use Node 26.x and include workspace sources outside service roots. No credentials
 belong in the repository. Enter secret values directly in Vercel's environment-variable controls.
 
+## Preview migrations in Vercel CI
+
+`//#ci:preview-release` is an uncached root task. It waits for formatting, lint, types,
+unit tests and the **same commit's root-project deployment** (`//#deployment`). The empty
+`//#deployment` registration is only a root-task placeholder: do not add a `deployment`
+script to package.json, which would replace Vercel CI's deployment dependency.
+
+The task builds the existing release migrator, applies pending migrations using its
+PostgreSQL advisory lock, then requires `/readyz` to return HTTP 200 with both database
+and migrations checks true. It never seeds, resets, or runs migrations during API startup.
+A failed migration stops the task; a failed readiness check fails CI. Side effects and
+readiness are never cached. The lock serializes cooperating migrators **per database**;
+it does not mean a command executes only once. The migration journal skips applied SQL.
+
+### Activation is deliberately fail-closed
+
+Before enabling writes, confirm that the selected Preview database is isolated from
+Production, and back up any existing data and its keyrings. A Preview label alone does
+not prove database isolation. Never give unreviewed/fork code write access to a real database.
+Use a separate database/branch for each independently evolving preview schema.
+
+Set `CI_PREVIEW_MIGRATIONS=true` only on the intended trusted Preview branch/environment,
+alongside its direct `DATABASE_DIRECT_URL` or `DATABASE_URL_UNPOOLED`. Do not store these
+as repository-wide CI variables or constants. With `ci:oidc:deployments`, Vercel CI supplies
+the matching deployment project's variables filtered by this task's `passThroughEnv`.
+No application keyrings or session secrets are allowed into this task.
+
+Until that opt-in exists, the task **fails before opening a database connection**. The PR
+intentionally does not enable it or modify any database. Missing/malformed deployment metadata,
+non-Preview targets (including Production), and missing direct connections also fail closed.
+Keep `NODE_OPTIONS=--experimental-require-module` configured for the Preview API's branch too.
+
+Push a fresh commit or rerun CI after activation. Inspect the migration/readiness task for
+that exact commit and verify sign-in/CAPTCHA on its deployment. The task uses the exact
+hostname in `VERCEL_DEPLOYMENT_URLS`; Vercel CI injects deployment-protection OIDC for it.
+It does not follow redirects or send credentials to a moving alias. Readiness retries are bounded.
+
+Preview URLs may already be assigned while this post-deployment task runs. A passing build
+or existing Preview alias does not mean migrations finished. This is not a Preview traffic gate.
+`cache: false` prevents reuse when selected; it does not force selection of an unaffected task.
+
+### Production remains a separate, blocked release step
+
+This task refuses Production even if the opt-in is set there. Before enabling any automatic
+Production release, configure a required Deployment Check for `ci:preview-release` (root package
+`//`, fail if no tasks match), in addition to the existing checks. That intentionally holds
+Production until a separately reviewed Production migration/approval path replaces this guard.
+A repository PR alone does **not** configure the live promotion gate. Do not switch the
+Production branch or promote this Preview as part of activation.
+
+Vercel CI runs on separate instances per task, so release compilation is performed in this
+same task rather than relying on files emitted by the typecheck task. Keep migrations
+backward-compatible with both the running version and the intended rollback version. A code
+rollback never reverses database migrations.
+
 ## Explicit migrations
 
 Migrations do **not** run during builds, requests or cold starts. Run this once against the intended

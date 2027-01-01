@@ -1,0 +1,108 @@
+/** Preview-only release task. Never imported by the application or run during its build. */
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+
+// Turborepo identifies the workspace root as //; also accept its package.json name.
+const ROOT_PACKAGES = ['//', 'cultivation-diary'];
+
+class ReleaseError extends Error {}
+
+function deploymentMap(raw) {
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {
+    // Do not include metadata or connection strings in errors.
+  }
+  throw new ReleaseError('Missing or invalid Vercel CI deployment metadata.');
+}
+
+function previewConfiguration(env) {
+  const targets = deploymentMap(env.VERCEL_DEPLOYMENT_TARGETS);
+  const keys = ROOT_PACKAGES.filter((key) => Object.hasOwn(targets, key));
+  if (keys.length !== 1) throw new ReleaseError('Expected one root-package deployment target.');
+  const packageKey = keys[0];
+  if (targets[packageKey] !== 'preview') {
+    throw new ReleaseError(
+      'Automatic migrations are restricted to Preview; Production is not enabled.',
+    );
+  }
+  if (env.CI_PREVIEW_MIGRATIONS !== 'true') {
+    throw new ReleaseError(
+      'Confirm an isolated Preview database, then set CI_PREVIEW_MIGRATIONS=true.',
+    );
+  }
+  const hostname = deploymentMap(env.VERCEL_DEPLOYMENT_URLS)[packageKey];
+  if (typeof hostname !== 'string' || !/^[a-z0-9][a-z0-9-]*\.vercel\.app$/.test(hostname)) {
+    throw new ReleaseError('Expected the exact deployment hostname from Vercel CI.');
+  }
+  const directUrl = env.DATABASE_DIRECT_URL || env.DATABASE_URL_UNPOOLED;
+  try {
+    const url = new URL(directUrl);
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !url.hostname) throw new Error();
+  } catch {
+    throw new ReleaseError(
+      'Set DATABASE_DIRECT_URL or DATABASE_URL_UNPOOLED for this Preview database.',
+    );
+  }
+  return { hostname, directUrl };
+}
+
+function migrate(directUrl) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['server/dist/migrate.js'], {
+      // The migrator needs no app keyrings, session secrets or inherited production credentials.
+      env: { DATABASE_DIRECT_URL: directUrl },
+      stdio: ['ignore', 'inherit', 'inherit'],
+      timeout: 120_000,
+    });
+    child.once('error', () => reject(new ReleaseError('Could not start the release migrator.')));
+    child.once('exit', (code) => {
+      if (code === 0) resolve();
+      else reject(new ReleaseError('Preview migration failed; readiness was not checked.'));
+    });
+  });
+}
+
+export async function releasePreview(env, dependencies = {}) {
+  // Validate every guard before the first database operation.
+  const config = previewConfiguration(env);
+  await (dependencies.migrate ?? migrate)(config.directUrl);
+  const request = dependencies.request ?? fetch;
+  const wait = dependencies.wait ?? delay;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      // Vercel CI injects OIDC only for this exact deployment host. Never follow redirects.
+      const response = await request(`https://${config.hostname}/readyz`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+      const body = await response.json();
+      if (
+        response.status === 200 &&
+        body?.status === 'ready' &&
+        body.checks?.database === true &&
+        body.checks?.migrations === true
+      ) {
+        return;
+      }
+    } catch {
+      // Bounded retry for cold starts; never print response bodies, URLs or transport errors.
+    }
+    if (attempt < 4) await wait(2_000);
+  }
+  throw new ReleaseError(
+    'Preview readiness failed after migration; inspect the deployment runtime logs.',
+  );
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  releasePreview(process.env).then(
+    () => console.log('Preview migrations and deployed readiness passed.'),
+    (error) => {
+      console.error(error instanceof ReleaseError ? error.message : 'Preview release task failed.');
+      process.exitCode = 1;
+    },
+  );
+}

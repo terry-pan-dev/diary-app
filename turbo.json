@@ -14,6 +14,19 @@
     },
     "//#test:unit": {
       "tags": ["ci"]
-    }
+    },
+    "//#ci:preview-release": {
+      "tags": ["ci", "ci:oidc:deployments"],
+      "dependsOn": ["//#format:check", "//#lint", "//#typecheck", "//#test:unit", "//#deployment"],
+      "cache": false,
+      "passThroughEnv": [
+        "VERCEL_DEPLOYMENT_URLS",
+        "VERCEL_DEPLOYMENT_TARGETS",
+        "CI_PREVIEW_MIGRATIONS",
+        "DATABASE_DIRECT_URL",
+        "DATABASE_URL_UNPOOLED"
+      ]
+    },
+    "//#deployment": {}
   }
 }

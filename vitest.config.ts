@@ -27,7 +27,7 @@ export default defineConfig({
         test: {
           name: 'unit',
           include: [
-            'server/test/unit/**/*.test.ts',
+            'server/test/unit/**/*.test.{ts,js}',
             'shared/test/**/*.test.ts',
             'web/test/**/*.test.ts',
           ],

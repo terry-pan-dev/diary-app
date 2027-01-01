@@ -15,6 +15,9 @@ The API explicitly uses production-mode validation on Vercel, including Preview:
 
 Required names:
 
+- `NODE_OPTIONS=--experimental-require-module`: Vercel disables require-of-ESM by default, but
+  the installed CommonJS sanitize-html uses ESM htmlparser2. The actual preview runtime was tested
+  with this documented Node option; do not downgrade the sanitizer to bypass this incompatibility.
 - `DATABASE_URL`: runtime Postgres connection string (pooled is fine).
 - `DATABASE_DIRECT_URL` (or integration-provided `DATABASE_URL_UNPOOLED`): direct migration connection.
 - `DIARY_KEYRING` and `PROFILE_KEYRING`: different, backed-up keyrings in the existing documented format.

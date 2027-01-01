@@ -114,9 +114,8 @@ suite, Docker smoke checks, browser suite, secret scan and report-only dependenc
 migrated and validated before treating this as equivalent to all checks proposed in the separate
 GitHub Actions setup. Vercel CI can run Docker; those tasks need their own service and cleanup setup.
 
-CI checks do not configure application deployment. The current backend still needs its timer jobs,
-post-response emails and startup migrations adapted before it can safely run on Vercel Functions.
-No production branch, environment variables or production traffic are changed by this CI setup.
+Application deployment now uses Vercel Services. See [DEPLOYING.md](DEPLOYING.md) for the
+request lifecycle, scheduled jobs, explicit migrations and production release prerequisites.
 
 ## Rules to keep
 

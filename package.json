@@ -28,7 +28,8 @@
     "test:functional": "vitest run --project functional",
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm test",
     "test:e2e": "tsc -b shared && pnpm -C web exec playwright test",
-    "e2e:down": "docker compose --project-name cultivation-diary-e2e --env-file .env --env-file web/e2e/stack.env down --volumes"
+    "e2e:down": "docker compose --project-name cultivation-diary-e2e --env-file .env --env-file web/e2e/stack.env down --volumes",
+    "db:migrate:release": "pnpm -C shared run build && pnpm -C server run build && node server/dist/migrate.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

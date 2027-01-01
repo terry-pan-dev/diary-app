@@ -109,7 +109,10 @@ local `node` executable. It is an npm alias of `node`, not a second package mana
 runtime change. Its install script is explicitly allowed in `pnpm-workspace.yaml`. Keep this pin
 in sync when changing `.nvmrc`.
 
-This first migration does not need application secrets or a database. The PostgreSQL integration
+The original four checks do not need application secrets or a database. The guarded
+`ci:preview-release` task additionally waits for the exact deployment, migrates an explicitly
+opted-in isolated Preview database, and checks `/readyz`. It fails closed until configured;
+see [DEPLOYING.md](DEPLOYING.md). The PostgreSQL integration
 suite, Docker smoke checks, browser suite, secret scan and report-only dependency audit must be
 migrated and validated before treating this as equivalent to all checks proposed in the separate
 GitHub Actions setup. Vercel CI can run Docker; those tasks need their own service and cleanup setup.

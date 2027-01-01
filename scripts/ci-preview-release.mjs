@@ -91,18 +91,14 @@ export async function releasePreview(env, dependencies = {}) {
       }
     } catch (error) {
       const code = error?.cause?.code ?? error?.code ?? error?.name;
-      const known = [
-        'ECONNREFUSED',
-        'ECONNRESET',
-        'ENOTFOUND',
-        'ETIMEDOUT',
-        'UND_ERR_CONNECT_TIMEOUT',
-        'TimeoutError',
-        'TypeError',
-      ];
-      report(
-        `Readiness transport result: ${known.includes(code) ? code : 'request_or_json_error'}`,
-      );
+      // Standard transport identifiers only; never include error messages or URLs.
+      const safeCode =
+        typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code)
+          ? code
+          : ['TimeoutError', 'TypeError'].includes(code)
+            ? code
+            : 'request_or_json_error';
+      report(`Readiness transport result: ${safeCode}`);
       // Bounded retry for cold starts; never print response bodies, URLs or transport errors.
     }
     if (attempt < 4) await wait(2_000);

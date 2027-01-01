@@ -71,6 +71,7 @@ export async function releasePreview(env, dependencies = {}) {
   await (dependencies.migrate ?? migrate)(config.directUrl);
   const request = dependencies.request ?? fetch;
   const wait = dependencies.wait ?? delay;
+  const report = dependencies.report ?? console.error;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       // Vercel CI injects OIDC only for this exact deployment host. Never follow redirects.
@@ -78,6 +79,7 @@ export async function releasePreview(env, dependencies = {}) {
         redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       });
+      report(`Readiness HTTP status: ${response.status}`);
       const body = await response.json();
       if (
         response.status === 200 &&
@@ -87,7 +89,20 @@ export async function releasePreview(env, dependencies = {}) {
       ) {
         return;
       }
-    } catch {
+    } catch (error) {
+      const code = error?.cause?.code ?? error?.code ?? error?.name;
+      const known = [
+        'ECONNREFUSED',
+        'ECONNRESET',
+        'ENOTFOUND',
+        'ETIMEDOUT',
+        'UND_ERR_CONNECT_TIMEOUT',
+        'TimeoutError',
+        'TypeError',
+      ];
+      report(
+        `Readiness transport result: ${known.includes(code) ? code : 'request_or_json_error'}`,
+      );
       // Bounded retry for cold starts; never print response bodies, URLs or transport errors.
     }
     if (attempt < 4) await wait(2_000);

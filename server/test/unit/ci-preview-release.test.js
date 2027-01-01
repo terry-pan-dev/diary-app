@@ -21,6 +21,7 @@ function environment(overrides = {}) {
 
 function dependencies() {
   return {
+    report: vi.fn(),
     migrate: vi.fn().mockResolvedValue(undefined),
     request: vi.fn().mockResolvedValue({ status: 200, json: async () => ready }),
     wait: vi.fn().mockResolvedValue(undefined),

@@ -5,6 +5,7 @@
  * the same limits, the same refusals. Sending is never waited for, so neither its time nor its failure tells anyone
  * anything.
  */
+import { enqueueEmail } from './email-outbox.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, isNull, lt, sql } from 'drizzle-orm';
 import type { FastifyBaseLogger } from 'fastify';
@@ -119,7 +120,7 @@ export async function issue(
   const id = randomUUID();
   const code = ctx.emailCode();
   const now = ctx.clock();
-  await ctx.db.insert(signInCodes).values({
+  const values = {
     id,
     kind,
     userId,
@@ -127,8 +128,29 @@ export async function issue(
     codeHash: hashCode(ctx.config.sessionSecret, id, code),
     expiresAt: new Date(now.getTime() + EMAIL_CODE_MINUTES * MINUTE),
     createdAt: now,
-  });
-  sendLater(ctx, request, codeEmail(request.lang, code), send);
+  };
+  if (ctx.config.emailOutboxKey && ctx.mailer) {
+    const key = ctx.config.emailOutboxKey;
+    await ctx.db.transaction(async (tx) => {
+      await tx.insert(signInCodes).values(values);
+      // Real and unknown-account requests perform the same durable write. Unknown accounts never send.
+      await enqueueEmail(
+        tx,
+        key,
+        {
+          to: [request.email.trim()],
+          ...codeEmail(request.lang, code),
+          deliveryKey: `code:${id}`,
+          expiresAt: values.expiresAt,
+        },
+        now,
+        { deliver: send, codeId: id },
+      );
+    });
+  } else {
+    await ctx.db.insert(signInCodes).values(values);
+    sendLater(ctx, request, codeEmail(request.lang, code), send);
+  }
   return { id };
 }
 
@@ -299,25 +321,40 @@ export async function confirmEmail(
   }
   const now = ctx.clock();
   try {
-    const [updated] = await ctx.db
-      .update(users)
-      .set({ email, emailVerifiedAt: now, pendingEmail: null, updatedAt: now })
-      // Unless it was changed again meanwhile, e.g. on another device.
-      .where(
-        and(
-          eq(users.id, user.id),
-          user.pendingEmail === null
-            ? and(isNull(users.pendingEmail), eq(users.email, email))
-            : eq(users.pendingEmail, email),
-        ),
-      )
-      .returning();
-    if (!updated) throw codeInvalid();
-    const changed = user.emailVerifiedAt !== null;
-    if (changed && user.email !== null) {
-      sendLater(ctx, { email: user.email, log: told.log }, emailChangedEmail(told.lang));
-    }
-    return { user: updated, changed };
+    return await ctx.db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(users)
+        .set({ email, emailVerifiedAt: now, pendingEmail: null, updatedAt: now })
+        // Unless it was changed again meanwhile, e.g. on another device.
+        .where(
+          and(
+            eq(users.id, user.id),
+            user.pendingEmail === null
+              ? and(isNull(users.pendingEmail), eq(users.email, email))
+              : eq(users.pendingEmail, email),
+          ),
+        )
+        .returning();
+      if (!updated) throw codeInvalid();
+      const changed = user.emailVerifiedAt !== null;
+      if (changed && user.email !== null) {
+        if (ctx.config.emailOutboxKey && ctx.mailer) {
+          await enqueueEmail(
+            tx,
+            ctx.config.emailOutboxKey,
+            {
+              to: [user.email],
+              ...emailChangedEmail(told.lang),
+              deliveryKey: `email-change:${entry.id}`,
+            },
+            now,
+          );
+        } else {
+          sendLater(ctx, { email: user.email, log: told.log }, emailChangedEmail(told.lang));
+        }
+      }
+      return { user: updated, changed };
+    });
   } catch (err) {
     if (isUniqueViolation(err, 'users_email_lower_key')) {
       throw new HttpError(409, ErrorCode.EmailTaken, 'Email already in use');

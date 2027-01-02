@@ -29,6 +29,8 @@ export interface Config {
   readonly profileKeyring: Keyring;
   readonly sessionSecret: Buffer;
   readonly cronSecret: string;
+  /** Separate encryption key for durable email payloads; absent keeps legacy delivery. */
+  readonly emailOutboxKey?: Buffer;
   /** Serve the API explorer at /docs. Defaults to on outside production; staging turns it on explicitly. */
   readonly apiDocs: boolean;
   /**
@@ -93,6 +95,7 @@ const SECRET_VARS = [
   'PROFILE_KEYRING',
   'SESSION_SECRET',
   'CRON_SECRET',
+  'EMAIL_OUTBOX_KEY',
   'TRANSLATE_API_KEY',
 ] as const;
 
@@ -113,6 +116,10 @@ const envSchema = z.object({
   PROFILE_KEYRING: z.string().min(1),
   SESSION_SECRET: z.string().regex(/^[0-9a-f]{64,}$/i),
   CRON_SECRET: z.string().min(32),
+  EMAIL_OUTBOX_KEY: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/i)
+    .optional(),
   API_DOCS: z.enum(['true', 'false']).optional(),
   CAPTCHA_FIXED: z.enum(['true', 'false']).default('false'),
   EMAIL_CODE_FIXED: z.enum(['true', 'false']).default('false'),
@@ -211,6 +218,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     profileKeyring,
     sessionSecret: Buffer.from(e.SESSION_SECRET, 'hex'),
     cronSecret: e.CRON_SECRET,
+    ...(e.EMAIL_OUTBOX_KEY ? { emailOutboxKey: Buffer.from(e.EMAIL_OUTBOX_KEY, 'hex') } : {}),
     apiDocs: e.API_DOCS === undefined ? e.NODE_ENV !== 'production' : e.API_DOCS === 'true',
     captchaFixed: e.CAPTCHA_FIXED === 'true',
     emailCodeFixed: e.EMAIL_CODE_FIXED === 'true',

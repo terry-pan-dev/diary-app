@@ -59,7 +59,7 @@ Set `CI_PREVIEW_MIGRATIONS=true` only on the intended trusted Preview branch/env
 alongside its direct `DATABASE_DIRECT_URL` or `DATABASE_URL_UNPOOLED`. Do not store these
 as repository-wide CI variables or constants. With `ci:oidc:deployments`, Vercel CI supplies
 the matching deployment project's variables filtered by this task's `passThroughEnv`.
-No application keyrings or session secrets are allowed into this task. The task also
+No application keyrings, email-outbox keys or session secrets are allowed into this task. The task also
 preserves `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA` and `SSL_CERT_FILE` so Node trusts
 Vercel CI's injected CA when calling the protected deployment. TLS verification stays enabled.
 
@@ -77,19 +77,31 @@ Preview URLs may already be assigned while this post-deployment task runs. A pas
 or existing Preview alias does not mean migrations finished. This is not a Preview traffic gate.
 `cache: false` prevents reuse when selected; it does not force selection of an unaffected task.
 
-### Production remains a separate, blocked release step
+### Production migration rollout (disabled until explicitly approved)
 
-This task refuses Production even if the opt-in is set there. Before enabling any automatic
-Production release, configure a required Deployment Check for `ci:preview-release` (root package
-`//`, fail if no tasks match), in addition to the existing checks. That intentionally holds
-Production until a separately reviewed Production migration/approval path replaces this guard.
-A repository PR alone does **not** configure the live promotion gate. Do not switch the
-Production branch or promote this Preview as part of activation.
+The task also supports target `production`, but **only** when both conditions hold:
 
-Vercel CI runs on separate instances per task, so release compilation is performed in this
-same task rather than relying on files emitted by the typecheck task. Keep migrations
-backward-compatible with both the running version and the intended rollback version. A code
-rollback never reverses database migrations.
+- `CI_PRODUCTION_MIGRATIONS=true` on Production, never repository-wide.
+- `CI_PRODUCTION_MIGRATION_SHA` equals the full `VERCEL_GIT_COMMIT_SHA` of the deployment.
+
+This is deliberate per-commit approval, not permission to migrate on every future push.
+The same direct URL selection, advisory lock, no-cache behavior and readiness checks apply.
+Before approval, verify a recoverable database backup and backed-up keyrings, review the
+SQL, and configure a required Production Deployment Check for root task `ci:preview-release`
+with failure when no tasks match. It must block production promotion. A green GitHub check
+or a PR does not itself configure that gate. Use backwards-compatible migrations and test
+rollback compatibility; a code rollback does not undo schema changes.
+
+The project's Production branch was still `master` when this change was prepared; merging
+into `main` therefore creates Preview deployments. On main the previous CI did run, but
+failed because the Preview opt-in was scoped only to the earlier PR branch. Main's Preview
+opt-in is now configured separately. Do not switch the Production branch until its gate,
+backup, runtime variables, SMTP and required schedules are ready. This PR does not change
+that live setting, approve a Production commit, apply Production SQL, or promote traffic.
+
+Vercel CI tasks use separate instances, so release compilation happens in this task instead
+of relying on typecheck outputs. `cache:false` prevents reuse when selected; it does not
+force selection of an unaffected task.
 
 ## Explicit migrations
 
@@ -125,9 +137,49 @@ Verify retries and duplicate-delivery behavior before depending on a particular 
 The local Docker entrypoint keeps its scheduler. Never run it alongside the Vercel deployment for the
 same database: locks prevent concurrent runs, not two sequential runs at the same scheduled time.
 
-Detached sign-in email promises are registered with `waitUntil`, preserving existing response timing
-and sanitized failure logging. This keeps SMTP work alive within the invocation limit, **not** a durable
-queue: no new retry/delivery guarantee is claimed. A durable outbox/queue is a separate enhancement.
+## Durable email: PostgreSQL outbox queue
+
+This implementation uses the existing PostgreSQL database as the durable queue, rather than
+introducing a second external broker. No Vercel Queues resource is provisioned. It closes
+the code-creation/queue-publication gap with a single database transaction, supports retries
+without a continuously running worker, and keeps mail payloads out of external messages.
+
+Activation order (Preview first, then separately approved Production):
+
+1. Apply the additive `email_outbox` migration and verify `/readyz`.
+2. Enter a dedicated `EMAIL_OUTBOX_KEY` in that environment: 32 random bytes encoded as 64
+   hexadecimal characters. Never paste it into chat or a repository. Keep it backed up;
+   do not rotate while messages are pending. This uses the existing authenticated-encryption
+   helper with a separate key, not the diary/profile/session keys.
+3. Configure SMTP and verify the `email-outbox` schedule runs every minute. Preview schedules
+   start inactive: explicitly enable the intended branch's dispatcher before enabling durable
+   email there. Multiple previews with different keys must not dispatch the same database queue.
+4. Send a controlled test email, verify actual mailbox delivery and retry behavior, then check
+   terminal failures. The PR does not supply the key, enable a Preview schedule or send real mail.
+
+With no outbox key, existing delivery stays unchanged (`waitUntil` on Vercel). With the key,
+code issuance and its encrypted mail record commit together. Unknown-account requests write
+an encrypted no-delivery record too; no email is sent for them. The HTTP response waits for
+local persistence, never SMTP. Confirmation-change notifications persist with the account
+update. Alert/daily-summary producers enqueue with stable deduplication keys; alerts are marked
+emailed only after SMTP success. A summary count means accepted, not mailbox-confirmed.
+
+The `email-outbox` scheduled handler claims at most five rows per invocation using `FOR UPDATE
+SKIP LOCKED`, a two-minute lease and a per-claim token. SMTP has connection/greeting/socket
+and overall close deadlines shorter than the lease. Crashed claims become reclaimable. Sends
+retry up to five times with capped exponential backoff; expired authentication codes are not
+sent and used codes are skipped. Completed, expired and terminally failed payloads are erased;
+metadata is retained for seven days. Only fixed error markers are persisted.
+
+**Delivery is at least once, not exactly once.** If SMTP accepts an email and the process dies
+before the database acknowledgement, a retry may send a duplicate. A stable Message-ID does
+not guarantee deduplication by SMTP servers. For strict duplicate suppression, use a provider
+with an enforced idempotency key; this PR does not pretend SMTP has one. Failed/expired rows
+remain queryable in `email_outbox` and alert failures surface in the existing alert status.
+No new public outbox administration endpoint is exposed.
+
+Migrations alone do not activate durable email. Real SMTP delivery and deployed schedule
+execution must be verified before claiming the queue is operational in an environment.
 
 ## Payload compatibility
 

@@ -79,6 +79,32 @@ describe('Preview CI release', () => {
     expect(deps.migrate).toHaveBeenCalledTimes(1);
   });
 
+  it('allows only an explicitly approved Production commit', async () => {
+    const sha = 'a'.repeat(40);
+    const prod = environment({
+      VERCEL_DEPLOYMENT_TARGETS: JSON.stringify({ [packageName]: 'production' }),
+      CI_PREVIEW_MIGRATIONS: undefined,
+      CI_PRODUCTION_MIGRATIONS: 'true',
+      CI_PRODUCTION_MIGRATION_SHA: sha,
+      VERCEL_GIT_COMMIT_SHA: sha,
+    });
+    const deps = dependencies();
+    await releasePreview(prod, deps);
+    expect(deps.migrate).toHaveBeenCalledTimes(1);
+    for (const more of [
+      { CI_PRODUCTION_MIGRATIONS: undefined },
+      { CI_PRODUCTION_MIGRATION_SHA: 'b'.repeat(40) },
+      { VERCEL_GIT_COMMIT_SHA: undefined },
+      { CI_PRODUCTION_MIGRATION_SHA: '', VERCEL_GIT_COMMIT_SHA: '' },
+    ]) {
+      const refused = dependencies();
+      await expect(releasePreview({ ...prod, ...more }, refused)).rejects.toThrow(
+        'Production migrations require',
+      );
+      expect(refused.migrate).not.toHaveBeenCalled();
+    }
+  });
+
   it('prefers the explicit direct URL over the integration variable', async () => {
     const deps = dependencies();
     const explicit = 'postgresql://user:placeholder@explicit.invalid/diary';
@@ -114,7 +140,9 @@ describe('Preview CI release', () => {
   ])('fails closed on an unready or invalid response', async (response) => {
     const deps = dependencies();
     deps.request.mockResolvedValue(response);
-    await expect(releasePreview(environment(), deps)).rejects.toThrow('Preview readiness failed');
+    await expect(releasePreview(environment(), deps)).rejects.toThrow(
+      'Deployment readiness failed',
+    );
     expect(deps.migrate).toHaveBeenCalledTimes(1);
     expect(deps.request).toHaveBeenCalledTimes(5);
     expect(deps.wait).toHaveBeenCalledTimes(4);
@@ -124,7 +152,7 @@ describe('Preview CI release', () => {
     const deps = dependencies();
     deps.request.mockRejectedValue(new Error('private transport details'));
     await expect(releasePreview(environment(), deps)).rejects.toThrow(
-      'Preview readiness failed after migration; inspect the deployment runtime logs.',
+      'Deployment readiness failed after migration; inspect the deployment runtime logs.',
     );
     expect(deps.request).toHaveBeenCalledTimes(5);
     expect(JSON.stringify(deps.report.mock.calls)).not.toContain('private transport details');

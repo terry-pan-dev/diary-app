@@ -1,0 +1,1 @@
+ALTER TABLE "email_outbox" ADD COLUMN "alert_ids" jsonb DEFAULT '[]'::jsonb NOT NULL;

@@ -1,5 +1,5 @@
 /** Environment-aware release task. Production requires an explicit approved commit. Never imported by the application or run during its build. */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -18,7 +18,18 @@ function deploymentMap(raw) {
   throw new ReleaseError('Missing or invalid Vercel CI deployment metadata.');
 }
 
-function previewConfiguration(env) {
+function checkoutCommit() {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function previewConfiguration(env, readCommit, report) {
   const targets = deploymentMap(env.VERCEL_DEPLOYMENT_TARGETS);
   const keys = ROOT_PACKAGES.filter((key) => Object.hasOwn(targets, key));
   if (keys.length !== 1) throw new ReleaseError('Expected one root-package deployment target.');
@@ -31,10 +42,15 @@ function previewConfiguration(env) {
       );
     }
   } else if (target === 'production') {
+    const commit = readCommit();
+    report(
+      `Production approval inputs: optIn=${env.CI_PRODUCTION_MIGRATIONS === 'true'}, checkoutValid=${/^[a-f0-9]{40}$/.test(commit)}, approvedCommitMatches=${env.CI_PRODUCTION_MIGRATION_SHA === commit}, deploymentCommitPresent=${Boolean(env.VERCEL_GIT_COMMIT_SHA)}`,
+    );
     if (
       env.CI_PRODUCTION_MIGRATIONS !== 'true' ||
-      !/^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA ?? '') ||
-      env.CI_PRODUCTION_MIGRATION_SHA !== env.VERCEL_GIT_COMMIT_SHA
+      !/^[a-f0-9]{40}$/.test(commit) ||
+      env.CI_PRODUCTION_MIGRATION_SHA !== commit ||
+      (env.VERCEL_GIT_COMMIT_SHA && env.VERCEL_GIT_COMMIT_SHA !== commit)
     ) {
       throw new ReleaseError(
         'Production migrations require opt-in and approval of this exact commit after backups and promotion gates are verified.',
@@ -79,11 +95,11 @@ function migrate(directUrl) {
 
 export async function releasePreview(env, dependencies = {}) {
   // Validate every guard before the first database operation.
-  const config = previewConfiguration(env);
+  const report = dependencies.report ?? console.error;
+  const config = previewConfiguration(env, dependencies.readCommit ?? checkoutCommit, report);
   await (dependencies.migrate ?? migrate)(config.directUrl);
   const request = dependencies.request ?? fetch;
   const wait = dependencies.wait ?? delay;
-  const report = dependencies.report ?? console.error;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       // Vercel CI injects OIDC only for this exact deployment host. Never follow redirects.

@@ -22,6 +22,7 @@ function environment(overrides = {}) {
 function dependencies() {
   return {
     report: vi.fn(),
+    readCommit: vi.fn().mockReturnValue('a'.repeat(40)),
     migrate: vi.fn().mockResolvedValue(undefined),
     request: vi.fn().mockResolvedValue({ status: 200, json: async () => ready }),
     wait: vi.fn().mockResolvedValue(undefined),
@@ -94,13 +95,42 @@ describe('Preview CI release', () => {
     for (const more of [
       { CI_PRODUCTION_MIGRATIONS: undefined },
       { CI_PRODUCTION_MIGRATION_SHA: 'b'.repeat(40) },
-      { VERCEL_GIT_COMMIT_SHA: undefined },
+      { VERCEL_GIT_COMMIT_SHA: 'b'.repeat(40) },
       { CI_PRODUCTION_MIGRATION_SHA: '', VERCEL_GIT_COMMIT_SHA: '' },
     ]) {
       const refused = dependencies();
       await expect(releasePreview({ ...prod, ...more }, refused)).rejects.toThrow(
         'Production migrations require',
       );
+      expect(refused.migrate).not.toHaveBeenCalled();
+    }
+  });
+
+  it('uses the checked-out commit when the deployment SHA variable is unavailable', async () => {
+    const sha = 'a'.repeat(40);
+    const deps = dependencies();
+    await releasePreview(
+      environment({
+        VERCEL_DEPLOYMENT_TARGETS: JSON.stringify({ [packageName]: 'production' }),
+        CI_PRODUCTION_MIGRATIONS: 'true',
+        CI_PRODUCTION_MIGRATION_SHA: sha,
+      }),
+      deps,
+    );
+    expect(deps.migrate).toHaveBeenCalledTimes(1);
+    for (const commit of ['', 'not-a-sha', 'b'.repeat(40)]) {
+      const refused = dependencies();
+      refused.readCommit.mockReturnValue(commit);
+      await expect(
+        releasePreview(
+          environment({
+            VERCEL_DEPLOYMENT_TARGETS: JSON.stringify({ [packageName]: 'production' }),
+            CI_PRODUCTION_MIGRATIONS: 'true',
+            CI_PRODUCTION_MIGRATION_SHA: sha,
+          }),
+          refused,
+        ),
+      ).rejects.toThrow('Production migrations require');
       expect(refused.migrate).not.toHaveBeenCalled();
     }
   });
